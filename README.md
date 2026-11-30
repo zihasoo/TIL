@@ -11,6 +11,9 @@ TIL (Today I Learned)
   * [VS C++ 외부 라이브러리 연결하기](C%2B%2B/VS%20C%2B%2B%20외부%20라이브러리%20연결하기.md)
   * [멀티스레드 테스트](C%2B%2B/멀티스레드%20테스트.md)
 
+* [DirectX](DirectX)
+  * [Direct3D 11](DirectX/D3D.md)
+
 * [ETC](ETC)
   * [맥에서 용량이 부족할 때](ETC/맥에서%20용량이%20부족할%20때.md)
   * [코드 시각화 사이트 소개](ETC/코드%20시각화%20사이트%20소개.md)
@@ -29,6 +32,9 @@ TIL (Today I Learned)
 
 * [Web](Web)
   * [Web 메모](Web/Web%20메모.md)
+
+* [WinAPI](WinAPI)
+  * [Windows API](WinAPI/WinAPI.md)
 
 * [백준](백준)
   * [수열과 쿼리 13 문제풀이](백준/수열과%20쿼리%2013%20문제풀이.md)
