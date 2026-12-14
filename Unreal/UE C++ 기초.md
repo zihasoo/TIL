@@ -15,6 +15,28 @@
 
 <br>
 
+## CreateDefaultSubobject vs NewObject
+- `CreateDefaultSubobject`: 생성자 안에서만 사용 가능 (밖에서 쓰면 assert). Outer는 자동으로 `this`, 이름 필수
+  - 이렇게 만든 객체는 CDO에도 실제 객체로 존재하고, 기본값의 원본 역할을 함 (유니티 프리팹 같은 느낌)
+  - 스폰/로드 시 생성자가 만든 껍데기에 원본(같은 이름의 서브오브젝트) 값을 복사해 옴 → 공유가 아니라 복사. BP에서 바꾼 기본값도 이렇게 들어감
+  - 컴포넌트라면 액터 등록 시 자동으로 등록됨
+- `NewObject`: 생성자 밖 런타임에 동적으로 생성. 템플릿 없이 그냥 인스턴스 하나
+  - 컴포넌트라면 `RegisterComponent()`, Attach를 직접 해줘야 함
+- 생성자에서 `NewObject` 쓰면 안 됨 → 서브오브젝트로 인스턴싱되지 않아서 인스턴스끼리 공유되거나 저장/GC 문제 생김
+- 자식 클래스에서 기본 서브오브젝트를 교체하려면 `FObjectInitializer`의 `SetDefaultSubobjectClass<T>(Name)` 사용 (`DoNotCreateDefaultSubobject`로 아예 생략도 가능)
+
+<br>
+
+## Outer
+- 모든 UObject가 가지는 "소속" 포인터 (`GetOuter()`). 따라 올라가면 맨 위는 항상 `UPackage`
+  - 예: 컴포넌트 → 액터 → ULevel → UWorld → UPackage
+- 오브젝트 경로(`/Game/Maps/MyMap.MyMap:PersistentLevel.MyActor_0.Mesh`), 이름 고유성, 패키지 저장 범위가 Outer 기준으로 정해짐
+- `GetWorld()`는 Outer를 타고 올라가서 World를 찾음 → `NewObject`에서 Outer 생략하면 TransientPackage 소속이라 `GetWorld()`가 null
+- GC: 자식 → Outer 참조는 강참조지만, Outer가 자식을 살려주진 않음 (`UPROPERTY` 필요)
+- 액터의 `Owner`(네트워크 소유권)와는 별개 개념
+
+<br>
+
 ## 문자열 타입
 
 - Name: 해쉬값으로 빠른 비교 가능 (자주 바뀌는 값에는 사용 X)
