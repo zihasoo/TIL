@@ -37,6 +37,25 @@
 
 <br>
 
+## 블루프린트 지정자
+
+| 지정자 | 하는 일 | 주의 |
+|---|---|---|
+| `BlueprintCallable` | BP에서 호출하는 C++ 함수 (실행 핀 O) | 출력 있는 const 함수에 붙이면 자동으로 Pure가 됨 (`BlueprintPure=false`로 끔) |
+| `BlueprintPure` | BP에서 호출하는 C++ 함수 (실행 핀 X). getter/계산용 | 인자는 있어도 됨. 반환값/out 파라미터가 없으면 컴파일 에러<br>캐싱 안 되고 연결된 곳마다 다시 실행됨 → 무거운 연산 X |
+| `BlueprintImplementableEvent` | C++이 선언/호출, 구현은 BP만 | cpp에 본문 정의 X<br>BP가 구현 안 했으면 호출해도 아무 일 없음 |
+| `BlueprintNativeEvent` | C++ 기본 구현 + BP에서 override 가능 | cpp에는 `Foo_Implementation`만 정의 (`Foo()` 본문은 UHT가 생성)<br>호출은 항상 `Foo()`로. `Foo`에는 virtual 불가<br>자식 C++ override는 `_Implementation`에, 인터페이스는 `Execute_Foo(Obj)`로 호출 |
+
+- RPC(`Server`/`Client`/`NetMulticast`)도 같은 `_Implementation` 규칙
+
+```cpp
+UFUNCTION(BlueprintNativeEvent)
+void OnDeath();                         // 정의 X (UHT가 생성)
+virtual void OnDeath_Implementation();  // 이걸 cpp에 정의
+```
+
+<br>
+
 ## 문자열 타입
 
 - Name: 해쉬값으로 빠른 비교 가능 (자주 바뀌는 값에는 사용 X)
