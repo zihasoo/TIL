@@ -201,8 +201,73 @@ bool IsValid() const { return PrimaryAssetType != NAME_None && PrimaryAssetName 
 
 <br>
 
-**왜 TryLoad랑 번들 로드를 나눴나?**
+왜 TryLoad랑 번들 로드를 나눴나?
 - 서버와 클라가 Experience 객체를 얻는 경로가 다름
   - 서버: `SetCurrentExperience`에서 `TryLoad`
   - 클라: `CurrentExperience`가 리플리케이트되면서 엔진이 로드해줌 → `OnRep_CurrentExperience`
 - 번들 로드는 양쪽 다 필요해서 공통 함수 `StartExperienceLoad`로 뺀 것
+
+<br>
+
+### 네이티브 게임플레이 태그 정의
+C++에서 쓸 태그는 엔진에 **네이티브 태그로 등록**해야 함 (`FGameplayTag` 변수만 선언하면 이름표일 뿐, 등록은 안 됨)
+
+```c++
+// .h
+UE_DECLARE_GAMEPLAY_TAG_EXTERN(InitState_Spawned);
+// .cpp
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(InitState_Spawned, "InitState.Spawned", "설명");
+```
+- `FNativeGameplayTag` 전역 객체가 만들어지고, 등록 타이밍을 알아서 맞춰줌
+- 게임피처처럼 나중에 로드되는 모듈에서도 사용 가능
+- `FGameplayTag`로 암시적 변환됨
+
+예전 방식: 싱글톤 구조체에 `FGameplayTag` 멤버를 두고 `UGameplayTagsManager::Get().AddNativeGameplayTag()`로 직접 등록
+- 엔진이 네이티브 태그 등록을 마감(`bDoneAddingNativeTags`)하기 전에 불러야 함 → 늦으면 ensure + 빈 태그
+- 그래서 `AssetManager::StartInitialLoading()`처럼 아주 초반에 호출 (`Super` 호출 전에)
+
+<br>
+
+### UGameFrameworkComponentManager
+- 게임인스턴스의 서브시스템
+- 하는 일
+  1. **Extension Handler**: 게임피처 액션이 액터에 컴포넌트를 붙이고 떼는 것 등을 관리
+  2. **Initialization States**: 컴포넌트들의 초기화 단계를 관리
+
+<br>
+
+### InitState 시스템
+컴포넌트의 초기화 단계(순서)를 게임플레이 태그로 관리함
+
+| 순서 | 태그 | 의미 |
+|---|---|---|
+| 1 | `InitState.Spawned` | 스폰됨, 확장 가능 |
+| 2 | `InitState.DataAvailable` | 필요한 데이터 로드/복제 완료 |
+| 3 | `InitState.DataInitialized` | 데이터로 초기화 완료 (아직 게임플레이 전) |
+| 4 | `InitState.GameplayReady` | 게임플레이 준비 완료 |
+
+단계로 쓸 태그(네이티브 태그로 정의해 둔 것)를 `UGameFrameworkComponentManager`에 등록함
+- 게임인스턴스를 상속받아서 `Init()`에서 `RegisterInitState` 호출
+- 세 번째 인자가 앞 단계 → 이걸로 단계 순서(체인)가 정해짐
+
+```c++
+void UHakGameInstance::Init()
+{
+	Super::Init();
+
+	UGameFrameworkComponentManager* ComponentManager = GetSubsystem<UGameFrameworkComponentManager>(this);
+	if (ensure(ComponentManager))
+	{
+		ComponentManager->RegisterInitState(InitState_Spawned,         false, FGameplayTag());
+		ComponentManager->RegisterInitState(InitState_DataAvailable,   false, InitState_Spawned);
+		ComponentManager->RegisterInitState(InitState_DataInitialized, false, InitState_DataAvailable);
+		ComponentManager->RegisterInitState(InitState_GameplayReady,   false, InitState_DataInitialized);
+	}
+}
+```
+
+컴포넌트는 `IGameFrameworkInitStateInterface`를 상속해서 이 시스템에 참여함
+- `RegisterInitStateFeature()`로 매니저에 등록
+- `CanChangeInitState()`: 다음 단계로 넘어갈 조건 검사
+- `HandleChangeInitState()`: 단계가 바뀔 때 실제 초기화 처리
+- 같은 액터의 컴포넌트끼리 서로의 단계를 기다리며 순서를 맞춤 (예: HeroComponent는 PawnExtensionComponent가 DataInitialized가 될 때까지 대기)
