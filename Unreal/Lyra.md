@@ -102,8 +102,8 @@ Level->RouteActorInitialize(...)
 - `StartPlay` 등에서 해도 대부분 동작은 할 듯. next tick을 고른 건 방어적인 선택
 
 **공식이 한 틱 타이머 쓰는 게 이상한데? 훅 설계가 잘못된 거 아님?**
-- 반은 맞음: 언리얼 GameFramework 초기화 순서는 레거시라 꼬여있음. Epic도 인정해서 Init State 시스템을 만든 것
-- 반은 다름: GameMode 쪽엔 훅이 있음 (`StartPlay`, `FWorldDelegates::OnWorldInitializedActors`, `UWorldSubsystem::OnWorldBeginPlay`) → 훅이 없어서 쓴 땜질이 아니라 의도적인 선택
+- 언리얼 GameFramework 초기화 순서는 레거시라 꼬여있는건 맞음. 
+- 다만 GameMode 쪽엔 훅이 있음 (`StartPlay`, `FWorldDelegates::OnWorldInitializedActors`, `UWorldSubsystem::OnWorldBeginPlay`) → 훅이 없어서 쓴 땜질이 아니라 의도적인 선택
 - 의도가 대놓고 적힌 코드 (`AsyncAction_ExperienceReady.cpp`):
 ```c++
 // The experience happened to be already loaded, but still delay a frame to
@@ -188,3 +188,21 @@ ready = true;
 bool IsValid() const { return PrimaryAssetType != NAME_None && PrimaryAssetName != NAME_None; }
 // 기본 생성자는 둘 다 NAME_None으로 시작
 ```
+
+<br>
+
+### Experience 로드 (SetCurrentExperience → StartExperienceLoad)
+- 익스피리언스는 데이터 에셋이 아니라 `ULyraExperienceDefinition`을 상속한 **BP 클래스** (`bHasBlueprintClasses=True`)
+- `SetCurrentExperience`에서 `TryLoad()` → `UClass` → `GetDefault<>()`로 **CDO**를 꺼내서 `CurrentExperience`에 넣음
+  - 이유: BP 클래스 에셋은 CDO가 에셋을 대표함 → [GetPrimaryAssetId 참고](에셋%20로딩.md#getprimaryassetid의-정체)
+- `StartExperienceLoad`에서 `CurrentExperience->GetPrimaryAssetId()`를 다시 넘기는 건 CDO를 또 로드하려는 게 아니라 **번들 로드용 ID**가 필요해서
+  - `TryLoad`는 강참조만 로드함. GameFeatureAction들(AddAbilities, AddWidget, AddInputContextMapping 등)의 약참조는 `AssetBundles` 메타로 번들에 묶여있음 → [에셋 로딩](에셋%20로딩.md#강참조만-로드-vs-번들-로드)
+  - `ActionSets`도 `TObjectPtr`라 객체는 이미 있지만 안쪽 약참조 때문에 같이 넘김
+
+<br>
+
+**왜 TryLoad랑 번들 로드를 나눴나?**
+- 서버와 클라가 Experience 객체를 얻는 경로가 다름
+  - 서버: `SetCurrentExperience`에서 `TryLoad`
+  - 클라: `CurrentExperience`가 리플리케이트되면서 엔진이 로드해줌 → `OnRep_CurrentExperience`
+- 번들 로드는 양쪽 다 필요해서 공통 함수 `StartExperienceLoad`로 뺀 것

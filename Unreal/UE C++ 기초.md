@@ -15,15 +15,43 @@
 
 <br>
 
-## CreateDefaultSubobject vs NewObject
-- `CreateDefaultSubobject`: 생성자 안에서만 사용 가능 (밖에서 쓰면 assert). Outer는 자동으로 `this`, 이름 필수
-  - 이렇게 만든 객체는 CDO에도 실제 객체로 존재하고, 기본값의 원본 역할을 함 (유니티 프리팹 같은 느낌)
-  - 스폰/로드 시 생성자가 만든 껍데기에 원본(같은 이름의 서브오브젝트) 값을 복사해 옴 → 공유가 아니라 복사. BP에서 바꾼 기본값도 이렇게 들어감
-  - 컴포넌트라면 액터 등록 시 자동으로 등록됨
-- `NewObject`: 생성자 밖 런타임에 동적으로 생성. 템플릿 없이 그냥 인스턴스 하나
-  - 컴포넌트라면 `RegisterComponent()`, Attach를 직접 해줘야 함
+## UBlueprintGeneratedClass
+- 블루프린트를 컴파일하면 나오는 `UClass`. C++ 클래스의 UClass는 UHT가, BP 클래스의 UClass는 BP 컴파일러가 만듦
+- BP 에셋 하나에 객체가 두 개 들어 있음
+  - `BP_Hero` (`UBlueprint`): 노드 그래프 같은 에디터용 원본. 쿠킹하면 빠짐
+  - `BP_Hero_C` (`UBlueprintGeneratedClass`): 실제 런타임 클래스
+  - 그래서 클래스를 경로로 로드할 때는 `_C`를 붙여야 함 ([에셋 로딩](에셋%20로딩.md) 참고)
+- 안에 들어 있는 것
+  - BP 변수: `FProperty`, BP 함수: 바이트코드가 담긴 `UFunction`
+  - 이벤트 그래프: 거대한 함수 하나로 합쳐짐 (`ExecuteUbergraph_XX`)
+  - 컴포넌트 패널: `SimpleConstructionScript`
+  - 디테일 패널 기본값: 생성자 코드가 아니라 CDO에 저장됨
+
+<br>
+
+## CreateDefaultSubobject vs NewObject vs SpawnActor
+UObject를 생성하는 방법. 디스크에서 에셋을 불러오는 건 [에셋 로딩](에셋%20로딩.md) 참고
+
+| | `CreateDefaultSubobject` | `NewObject` | `SpawnActor` |
+|---|---|---|---|
+| 대상 | 서브오브젝트 (주로 컴포넌트) | 액터가 아닌 UObject, 런타임 컴포넌트 | 액터 |
+| 쓰는 곳 | 생성자 안에서만 (밖에서 쓰면 assert) | 생성자 밖, 런타임 | 생성자 밖, 런타임 (`GetWorld()->SpawnActor<T>()`) |
+| Outer | 자동으로 `this`, 이름 필수 | 직접 지정 (생략하면 TransientPackage → `GetWorld()` null) | 레벨 (기본 PersistentLevel, `OverrideLevel`로 변경) |
+| 특징 | CDO에도 실제 객체로 존재, 기본값의 원본 역할. 스폰/로드 시 값을 복사해 옴 | 템플릿 없이 인스턴스 하나 | 월드에 등록되고 초기화 흐름(컴포넌트 등록, Construction Script, BeginPlay)을 탐 |
+| 컴포넌트일 때 | 액터 등록 시 자동 등록 | `RegisterComponent()`, Attach 직접 | - |
+| 제거 | 소유 액터 따라감 | 참조 끊기면 GC | `Destroy()` 명시적으로 |
+
+- `CreateDefaultSubobject` 보충
+  - 서브오브젝트의 기본값은 서브오브젝트 클래스가 아니라 소유 클래스(A)의 기본값 일부로 관리됨
+  - 생성자에서 만든 서브오브젝트는 생성 직후 아키타입(액터의 CDO, BP면 BP CDO) 안의 같은 이름 서브오브젝트 값으로 초기화됨. BP에서 바꾼 컴포넌트 기본값이 이렇게 적용됨
+  - 서브오브젝트는 인스턴스마다 따로 생성되고, 서브오브젝트가 참조하는 에셋은 공유됨
+  - 자식 클래스에서 기본 서브오브젝트를 교체하려면 `FObjectInitializer`의 `SetDefaultSubobjectClass<T>(Name)` 사용 (`DoNotCreateDefaultSubobject`로 아예 생략도 가능)
 - 생성자에서 `NewObject` 쓰면 안 됨 → 서브오브젝트로 인스턴싱되지 않아서 인스턴스끼리 공유되거나 저장/GC 문제 생김
-- 자식 클래스에서 기본 서브오브젝트를 교체하려면 `FObjectInitializer`의 `SetDefaultSubobjectClass<T>(Name)` 사용 (`DoNotCreateDefaultSubobject`로 아예 생략도 가능)
+- 액터를 `NewObject`로 만들면 안 됨 → 월드/레벨에 등록이 안 돼서 BeginPlay, Tick, 리플리케이션 등 아무것도 안 돌아감
+- `SpawnActor` 보충
+  - 옵션은 `FActorSpawnParameters`로 (Owner, Instigator, 이름, 충돌 시 처리 `SpawnCollisionHandlingOverride` 등)
+  - BeginPlay 전에 값을 넣고 싶으면 `SpawnActorDeferred` → 값 세팅 → `FinishSpawning(Transform)`. Construction Script와 BeginPlay가 `FinishSpawning` 때 돌아감
+  - 리플리케이트되는 액터는 서버에서 스폰해야 클라에 복제됨
 
 <br>
 
