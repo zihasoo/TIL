@@ -21,23 +21,12 @@ static bool bLogAssetLoads = FParse::Param(CommandLineContent, TEXT("LogAssetLoa
 - Lyra에선 GameMode로 게임 형식을 바꾸기보단 GFP를 사용함
 - 하나의 게임모드에 해당하는 피쳐를 "익스피리언스"라고 부름
 
-### 할리우드 원칙
-_연락하지 마세요. 제가 먼저 연락드릴게요_
-
 <br>
 
 - 레거시에서는 WorldSettings가 GameMode를 들고 있음 (레벨마다 게임 모드를 다르게 설정하기 위함)
 - Lyra에서는 프로젝트 세팅으로 Default GameMode를 넣어버림 (익스피리언스 쓰니까)
 - GameMode가 GameState, PlayerState, HUD, DefaultPawn 등을 물고 있음
 - 다른 레벨들을 관장하는 중심 레벨을 퍼시스턴트 레벨, P레벨이라고 부름 
-
-<br>
-
-- GameMode::InitGame에서 뭔가 세팅을 한다고 함
-- 이때는 엄청 초반이라 준비가 안돼있어서 아래처럼 타이머를 써서 다음 틱에 실제 처리 함수를 부름
-```c++
-GetWorld()->GetTimerManager().SetTimerForNextTick(this, &ThisClass::HandleMatchAssignmentIfNotExpectingOne);
-```
 
 <br>
 
@@ -63,9 +52,7 @@ GetWorld()->GetTimerManager().SetTimerForNextTick(this, &ThisClass::HandleMatchA
 | CommonUI | 엔진 | UMG 위에 얹는 멀티플랫폼 UI 프레임워크 |
 | CommonGame, CommonUser, CommonLoadingScreen | 라이라 | CommonUI랑 온라인 기능을 게임 프레임워크에 연결 |
 
-- 라이라 플러그인들은 "떼어다 다른 프로젝트에 복붙해서 써라" 용도의 샘플 플러그인
-
-**ModularGameplay**: 코드 수정 없이 외부에서 액터에 기능을 끼워넣기 위한 인프라
+ModularGameplay: 코드 수정 없이 외부에서 액터에 기능을 끼워넣기 위한 인프라
 - 런타임 컴포넌트 주입: "이 클래스 액터가 생기면 이 컴포넌트 붙여라"를 등록함 → GFP의 `AddComponents` 액션이 이걸 씀
 - Extension 이벤트: `GameActorReady` 같은 이벤트 송수신
 - Init State 시스템 (`IGameFrameworkInitStateInterface`): 컴포넌트들이 `Spawned → DataAvailable → DataInitialized → GameplayReady` 단계를 서로 맞춰가며 진행
@@ -73,52 +60,65 @@ GetWorld()->GetTimerManager().SetTimerForNextTick(this, &ThisClass::HandleMatchA
   - 엔진 초기화 순서를 못 믿어서 만든 것 (특히 클라는 리플리케이션 도착 순서가 랜덤)
 - `UPawnComponent`, `UControllerComponent`, `UGameStateComponent` 같은 베이스 클래스도 여기 있음
 
-**CommonUI**: 포트나이트에서 나온 UI 프레임워크
+CommonUI: 포트나이트에서 나온 UI 프레임워크
 - Activatable Widget + Stack: 메뉴를 push/pop, 활성화된 위젯만 입력 받음
-- 입력 라우팅: 게임패드 포커스/내비게이션, 어떤 위젯이 입력을 먹을지 결정 (UMG만 쓰면 제일 고통스러운 부분)
+- 입력 라우팅: 게임패드 포커스/내비게이션, 어떤 위젯이 입력을 먹을지 결정 
 - CommonInput: 현재 입력 장치 감지해서 버튼 아이콘 자동 교체 (Xbox A ↔ PS ×)
 - 라이라는 CommonGame에서 `PrimaryGameLayout`으로 Game/GameMenu/Menu/Modal 레이어 스택을 구성
 
 <br>
 
 ### InitGame에서 한 틱 기다리는 이유
-- `InitGame` 시점엔 **GameState가 아직 없음**. 엔진 `UWorld::InitializeActorsForPlay` 순서:
-```
-AuthorityGameMode->InitGame(...)          ← 여기서 GameState == nullptr
-Level->RouteActorInitialize(...)
-  └ GameMode::PreInitializeComponents()
-      └ GameState = SpawnActor<AGameStateBase>(...)
-```
-- 그런데 나중에 부르는 `OnMatchAssignmentGiven`이 `GameState->FindComponentByClass<ULyraExperienceManagerComponent>()`를 씀 → 바로 부르면 크래시
-- 한 틱은 "충분한 시간"이 아니라 **순서 보장**이 목적. 다음 틱이면 `LoadMap` 안의 동기 작업(액터 초기화, BeginPlay, StartPlay)이 전부 끝나 있음
-  - 비동기 작업(에셋 로딩, 로그인)은 보장 안 되지만, 이 코드가 거기에 의존하진 않음 (익스피리언스 로딩 자체가 비동기라 콜백으로 처리)
-
-**그럼 InitGameState 같은 훅에서 하면 되지 않나?**
-- 훅은 있음. 라이라도 `InitGameState()`에서 `OnExperienceLoaded` 콜백 등록은 이미 하고 있음
-- 근데 익스피리언스 로드가 **동기로 끝나버릴 수 있음**
-  - `LyraExperienceManagerComponent`: 에셋이 이미 메모리에 있으면 (PIE 두 번째 실행 등) 완료 델리게이트를 즉시 호출
-  - GFP가 0개면 `OnExperienceFullLoadCompleted`까지 그 자리에서 실행 → 플레이어 스폰, 컴포넌트 추가 등이 줄줄이 일어남
-  - `InitGameState`는 `RouteActorInitialize` 도중이라 다른 액터들은 초기화 중, BeginPlay도 아직 → 순서 꼬임
-- `StartPlay` 등에서 해도 대부분 동작은 할 듯. next tick을 고른 건 방어적인 선택
-
-**공식이 한 틱 타이머 쓰는 게 이상한데? 훅 설계가 잘못된 거 아님?**
-- 언리얼 GameFramework 초기화 순서는 레거시라 꼬여있는건 맞음. 
-- 다만 GameMode 쪽엔 훅이 있음 (`StartPlay`, `FWorldDelegates::OnWorldInitializedActors`, `UWorldSubsystem::OnWorldBeginPlay`) → 훅이 없어서 쓴 땜질이 아니라 의도적인 선택
-- 의도가 대놓고 적힌 코드 (`AsyncAction_ExperienceReady.cpp`):
 ```c++
-// The experience happened to be already loaded, but still delay a frame to
-// make sure people don't write stuff that relies on this always being true
-//@TODO: Maybe just inject a random 0-1s delay in the experience load itself?
+// Wait for the next frame to give time to initialize startup settings
+GetWorld()->GetTimerManager().SetTimerForNextTick(this, &ThisClass::HandleMatchAssignmentIfNotExpectingOne);
 ```
-- 이미 로드가 끝났는데도 일부러 한 프레임 늦춤 → **콜백이 어떨 땐 동기, 어떨 땐 비동기로 오는 상황을 없애려고**
-  - JS에서 "Don't release Zalgo"라고 부르는 원칙
-  - PIE에서 매번 즉시 호출되는 경우만 보고 짠 코드가 패키징 빌드/첫 실행에서 비동기 경로 타면 터짐
+
+- 서버 맵 로드는 한 함수 안에서 쭉 이어짐
+```
+LoadMap
+ └ InitializeActorsForPlay
+     ├ GameMode::InitGame
+     ├ 레벨 액터들 초기화 (GameState 스폰 → InitGameState → 다른 액터들 PostInit ...)
+     └ FWorldDelegates::OnWorldInitializedActors
+ └ World::BeginPlay
+     ├ UWorldSubsystem::OnWorldBeginPlay
+     └ GameMode::StartPlay → 액터들 BeginPlay
+── 여기까지 같은 프레임, 같은 콜스택 ──
+다음 틱: HandleMatchAssignmentIfNotExpectingOne
+```
+- 쓸만해 보이는 훅(`InitGameState`, `OnWorldInitializedActors`, `OnWorldBeginPlay`, `StartPlay`)은 전부 이 콜스택 안에서 불림
+- 훅이 불리는 순서는 로드 경로(일반 `LoadMap`, PIE, Seamless Travel)마다 미묘하게 다름.
+- 안에서 익스피리언스 처리를 시작하면, 아직 초기화 안 된 액터가 남아있는 상태에서 이런 일들이 벌어질 수 있음
+  - `SetCurrentExperience` → 에셋이 이미 메모리에 있으면 로드 완료 콜백이 동기로 바로 불림 → GameFeature 활성화, 컴포넌트 추가, 리스너 브로드캐스트로 이어짐
+  - 데디 서버 경로 `TryDedicatedServerLogin` → 온라인 로그인 → `HostSession` = 맵 이동. 맵 로드 도중에 다음 맵 이동을 걸게 됨.
+- "초기화가 전부 끝나고 콜스택도 다 풀린 뒤"를 보장하는 GameMode 훅은 없음.
+- next tick = 재진입(reentrancy)을 끊고 실행 순서를 항상 하나로 고정하는 표준 기법 (Qt QueuedConnection, JS `setTimeout(0)`이랑 같은 역할)
+- 단점: GameMode는 있는데 익스피리언스는 아직 안 정해진 어중간한 한 프레임이 생김 → 라이라는 곳곳에서 `IsExperienceLoaded()` 체크로 방어
+
+<br>
+
+### AsyncAction_ExperienceReady가 이미 로드됐어도 한 틱 늦추는 이유
+- BP의 `Wait For Experience Ready` 노드. `AsyncAction_ExperienceReady.cpp`:
+```c++
+if (ExperienceComponent->IsExperienceLoaded())
+{
+    // The experience happened to be already loaded, but still delay a frame to
+    // make sure people don't write stuff that relies on this always being true
+    //@TODO: Maybe just inject a random 0-1s delay in the experience load itself?
+    World->GetTimerManager().SetTimerForNextTick(... Step4_BroadcastReady);
+}
+else
+{
+    ExperienceComponent->CallOrRegister_OnExperienceLoaded(... Step3_HandleExperienceLoaded);
+}
+```
+- 이미 로드가 끝났는데도 일부러 한 프레임 늦춤 → 콜백이 어떨 땐 동기, 어떨 땐 비동기로 오는 상황을 없애려고
+- JS에서 "Don't release Zalgo"라고 부르는 원칙
+- PIE에서 매번 즉시 호출되는 경우만 보고 짠 코드가 패키징 빌드/첫 실행에서 비동기 경로 타면 터짐
 
 #### Zalgo 원칙
-> 콜백을 받는 API는 **항상 동기 or 항상 비동기**로 호출해야 함. 섞으면 안 됨
-
-- npm 만든 Isaac Z. Schlueter의 2013년 글 *"Designing APIs for Asynchrony"*에서 "Don't release Zalgo"라고 하면서 퍼짐
-  - Zalgo = 글자 깨져서 번지는 기괴한 텍스트 밈 → "통제 불가능한 혼돈"이라는 뜻. 공식 용어는 아니고 JS/Node 커뮤니티 별명
+> 콜백을 받는 API는 **항상 동기 or 항상 비동기**로 호출해야 한다.
 - 문제 예시
 ```js
 function loadData(key, callback) {
@@ -133,7 +133,7 @@ ready = true;
 ```
 - 호출하는 쪽은 콜백이 "다음 줄보다 먼저 도는지 나중에 도는지" 알 수 없음
 - 개발 환경에선 한쪽 경로만 타기 쉬워서 배포 후에 터짐
-- 해결: 이미 결과가 있어도 일부러 미뤄서 **항상 비동기**로 맞춤 (`process.nextTick(() => callback(...))`)
+- 해결: 이미 결과가 있어도 일부러 미뤄서 항상 비동기로 맞춤 (`process.nextTick(() => callback(...))`)
   - JS Promise는 명세상 `.then`이 항상 비동기 → 이 원칙이 언어에 박혀있는 것
 
 | JS | 라이라 |
@@ -143,13 +143,17 @@ ready = true;
 | 캐시 miss → 나중에 호출 | 패키징 빌드, 첫 실행처럼 실제로 로딩함 |
 | `process.nextTick` | `SetTimerForNextTick` |
 
-- 그래서 Epic 주석이 "make sure people don't write stuff that relies on this always being true"
-- TODO의 "0~1초 랜덤 딜레이 넣을까" 고민도 같은 맥락: 타이밍에 기대는 코드를 일부러 깨뜨려서 빨리 드러나게 하려는 것
-- next tick = **재진입(reentrancy)을 끊고 실행 순서를 항상 하나로 고정**하는 표준 기법 (Qt QueuedConnection, JS `setTimeout(0)`이랑 같은 역할)
-- 단점
-  - "다음 틱에 실행됨"이 암묵적. 같은 틱에 다른 next tick 타이머가 있으면 그 둘 사이 순서는 보장 안 됨
-  - GameMode는 있는데 익스피리언스는 아직 안 정해진 어중간한 한 프레임이 생김 → 라이라는 곳곳에서 `IsExperienceLoaded()` 체크로 방어 (`HandleStartingNewPlayer`, `GetPawnDataForController` 등)
-- 라이라 안에서도 next tick을 꽤 씀: `RequestPlayerRestartNextFrame`, `LyraCharacter::OnDeathFinished` → `DestroyDueToDeath` 등
+- 근데 CallOrRegister_OnExperienceLoaded 자체는 Zalgo라서 조심해야 함.
+- BP에서만 Zalgo 원칙을 적용하고 C++에선 관례로 허용해주는 모양
+```c++
+void ULyraExperienceManagerComponent::CallOrRegister_OnExperienceLoaded(FOnLyraExperienceLoaded::FDelegate&& Delegate)
+{
+    if (IsExperienceLoaded())
+        Delegate.Execute(CurrentExperience);        // 이미 로드됨 → 그 자리에서 동기 호출
+    else
+        OnExperienceLoaded.Add(MoveTemp(Delegate)); // 아직 → 나중에 비동기 호출
+}
+```
 
 <br>
 
@@ -160,13 +164,10 @@ ready = true;
   - "Handle match assignment, if (we are) not expecting one"
   - → 배정을 받을 예정이 아니라면, 로컬 정보(URL, 커맨드라인, 월드 세팅 등)로 직접 배정을 만들어서 처리한다
 - 라이라엔 매치메이킹 경로가 빠져있어서 항상 "안 기다리는" 경우. Epic 내부(포트나이트 계열) 코드 구조의 흔적
-  - 우선순위 주석 맨 위에 `Matchmaking assignment (if present)`가 있는데 실제 코드는 없는 것도 같은 이유
 
 <br>
 
 ### ExperienceId 결정 우선순위
-- 여러 군데서 로드하는 게 아니라 **우선순위 체인**. 모든 블록이 `if (!ExperienceId.IsValid())`로 시작해서 처음 찾은 소스 하나만 채택됨
-- 실제 로드는 마지막에 `SetCurrentExperience`로 **한 번만**
 
 | 순위 | 소스 | 언제 쓰나 |
 |---|---|---|
@@ -179,7 +180,7 @@ ready = true;
 | 6 | `B_LyraDefaultExperience` | 최종 폴백 |
 
 - 같은 GameMode 하나로 프론트엔드 진입, 에디터 테스트, 커맨드라인 실행, 맵 기본값, 데디 서버 부팅을 다 처리하려는 분기
-- 로그에 `Identified experience X (Source: Y)`가 찍혀서 어느 경로가 채택됐는지 확인 가능
+- 실제 로드는 마지막에 `SetCurrentExperience`로 한 번만
 
 <br>
 
@@ -192,11 +193,11 @@ bool IsValid() const { return PrimaryAssetType != NAME_None && PrimaryAssetName 
 <br>
 
 ### Experience 로드 (SetCurrentExperience → StartExperienceLoad)
-- 익스피리언스는 데이터 에셋이 아니라 `ULyraExperienceDefinition`을 상속한 **BP 클래스** (`bHasBlueprintClasses=True`)
-- `SetCurrentExperience`에서 `TryLoad()` → `UClass` → `GetDefault<>()`로 **CDO**를 꺼내서 `CurrentExperience`에 넣음
-  - 이유: BP 클래스 에셋은 CDO가 에셋을 대표함 → [GetPrimaryAssetId 참고](에셋%20로딩.md#getprimaryassetid의-정체)
-- `StartExperienceLoad`에서 `CurrentExperience->GetPrimaryAssetId()`를 다시 넘기는 건 CDO를 또 로드하려는 게 아니라 **번들 로드용 ID**가 필요해서
-  - `TryLoad`는 강참조만 로드함. GameFeatureAction들(AddAbilities, AddWidget, AddInputContextMapping 등)의 약참조는 `AssetBundles` 메타로 번들에 묶여있음 → [에셋 로딩](에셋%20로딩.md#강참조만-로드-vs-번들-로드)
+- 익스피리언스는 데이터 에셋이 아니라 `ULyraExperienceDefinition`을 상속한 BP 클래스
+- `SetCurrentExperience`에서 `TryLoad()` → `UClass` → `GetDefault<>()`로 CDO를 꺼내서 `CurrentExperience`에 넣음
+  - 이유: BP 에셋은 CDO로 데이터를 저장 → [GetPrimaryAssetId 참고](에셋%20로딩.md#getprimaryassetid의-정체)
+- `StartExperienceLoad`에서 `CurrentExperience->GetPrimaryAssetId()`를 다시 넘기는 건 CDO를 또 로드하려는 게 아니라 번들 로드용 ID가 필요해서
+  - `TryLoad`는 강참조만 로드함. GameFeatureAction들의 약참조는 `AssetBundles` 메타로 번들에 묶여있음 → [에셋 로딩](에셋%20로딩.md#강참조만-로드-vs-번들-로드)
   - `ActionSets`도 `TObjectPtr`라 객체는 이미 있지만 안쪽 약참조 때문에 같이 넘김
 
 <br>
@@ -210,7 +211,7 @@ bool IsValid() const { return PrimaryAssetType != NAME_None && PrimaryAssetName 
 <br>
 
 ### 네이티브 게임플레이 태그 정의
-C++에서 쓸 태그는 엔진에 **네이티브 태그로 등록**해야 함 (`FGameplayTag` 변수만 선언하면 이름표일 뿐, 등록은 안 됨)
+C++에서 쓸 태그는 엔진에 네이티브 태그로 등록해야 함 (`FGameplayTag` 변수만 선언하면 등록은 안 됨)
 
 ```c++
 // .h
@@ -267,7 +268,82 @@ void UHakGameInstance::Init()
 ```
 
 컴포넌트는 `IGameFrameworkInitStateInterface`를 상속해서 이 시스템에 참여함
-- `RegisterInitStateFeature()`로 매니저에 등록
-- `CanChangeInitState()`: 다음 단계로 넘어갈 조건 검사
-- `HandleChangeInitState()`: 단계가 바뀔 때 실제 초기화 처리
 - 같은 액터의 컴포넌트끼리 서로의 단계를 기다리며 순서를 맞춤 (예: HeroComponent는 PawnExtensionComponent가 DataInitialized가 될 때까지 대기)
+
+<br>
+
+**오버라이드하는 함수**
+| 함수 | 언제 | 하는 일 |
+|---|---|---|
+| `GetFeatureName()` | 매니저가 이 컴포넌트를 구분할 때 | feature 이름 반환 (라이라는 `NAME_ActorFeatureName` static 상수) |
+| `CanChangeInitState(Manager, Cur, Desired)` | 다음 단계로 가려 할 때 | 조건 검사만. bool 반환 |
+| `HandleChangeInitState(Manager, Cur, Desired)` | 단계가 바뀔 때 | 실제 초기화 (입력 바인딩, ASC 초기화, 카메라 등) |
+| `OnActorInitStateChanged(Params)` | 같은 액터의 다른 feature 단계가 바뀌었을 때 | 기다리던 게 됐으면 `CheckDefaultInitialization()` 재호출 |
+| `CheckDefaultInitialization()` | 뭔가 바뀌었을 수 있을 때마다 | 체인 넘겨서 `ContinueInitStateChain()`으로 되는 데까지 진행 |
+
+
+<br>
+
+#### 체인: 스케줄러가 아니라 재시도 루프
+```c++
+// ContinueInitStateChain (엔진 GameFrameworkInitStateInterface.cpp)
+while (ChainIndex < Chain.Num() - 1) {
+    if (CurrentState == Chain[ChainIndex] && CanChangeInitState(Manager, CurrentState, Chain[ChainIndex+1])) {
+        HandleChangeInitState(...);
+        Manager->ChangeFeatureInitState(...);                 // 상태 저장 + 델리게이트 발사
+        CurrentState = Manager->GetInitStateForFeature(...);  // 다시 읽음
+    }
+    ChainIndex++;
+}
+```
+- 매니저는 상태 저장 + 알림만. 스케줄링은 없음
+- 그냥 뭔가 바뀌었을 수 있으면 일단 `CheckDefaultInitialization()`을 부르는 구조
+- "A 다음에 B"(edge-triggered)가 아니라 "이벤트 올 때마다 현재 상태 보고 갈 수 있는 데까지"(level-triggered). k8s reconcile 루프랑 같은 발상
+- 이렇게 한 이유: 순서를 미리 짤 수가 없음
+  - 클라는 PawnData / PlayerState / Controller 복제 순서, 입력 셋업 시점이 제각각
+  - GFP가 컴포넌트를 언제 붙일지, 뭘 붙일지 컴파일 타임에 모름
+  - `CanChangeInitState`가 포인터 몇 개 보는 싸고 멱등적인 검사라 막 불러도 됨
+
+**PawnExtension의 `CheckDefaultInitializationForImplementers`**
+- 자기 진행 전에 같은 액터의 다른 feature들 `CheckDefaultInitialization()`을 싹 다 불러줌
+- 이유: 외부 이벤트(`PossessedBy`, `OnRep_PlayerState`, `SetupPlayerInputComponent`)는 `ALyraCharacter`가 PawnExtension한테만 넘겨줌. 근데 Hero의 조건도 같은 이벤트에 달려있음 → 마스터가 깨워주는 것
+```
+PawnExt::Check
+ └ ForImplementers → Hero::Check
+    └ Hero: Spawned→DataAvailable → ChangeFeatureInitState (델리게이트 즉시 실행)
+       ├ PawnExt::OnActorInitStateChanged → PawnExt::Check   ← 재진입
+       │  ├ ForImplementers → Hero::Check                    ← Hero도 재진입 (헛방)
+       │  └ PawnExt: DataAvailable→DataInitialized (알림은 큐에 쌓임)
+       └ (Hero 알림 처리 끝) 큐에 쌓인 PawnExt DataInitialized 알림 처리
+          └ Hero::OnActorInitStateChanged → Hero::Check → DataInitialized → GameplayReady
+    └ 바깥 Hero 루프 복귀: 상태 다시 읽으니 이미 진행돼 있음 → no-op
+```
+- 그래도 호출은 중복돼도 Handle(실제 작업)은 중복 안 됨
+  1. ExcludedFeature: `ForImplementers`가 자기 자신은 안 부름 (직접 자기 재귀만 막음)
+  2. PawnExt `OnActorInitStateChanged`가 자기 feature 알림은 무시
+  3. `ChangeFeatureInitState` 후 상태를 다시 읽음 → 중첩 호출이 이미 진행시켰으면 바깥 루프는 조건에 안 걸림. 실질적인 중복 방지는 이거
+  4. `StateChangeQueue`: 델리게이트 처리 중 생긴 알림은 큐에 넣어서 평탄화 → 알림 재귀가 깊어지지 않음
+
+<br>
+
+#### 순서 보장 없는 의존성 푸는 방법들
+
+| 방식 | 의존 관계를 아는 쪽 | 트리거 |
+|---|---|---|
+| 콜백 체인 | 각 소비자가 특정 이벤트 구독 | edge |
+| await / 코루틴 | 콜백이랑 같음, 문법만 직선으로 편 것 | edge |
+| 선언적 의존성 그래프 / 리액티브 (Make, 태스크 그래프, `combineLatest`) | 중앙 관리자 | 관리자가 입력 변화 추적 |
+| 재조정 (라이라) | 아무도 모름. 조건이 `CanChangeInitState` 안에 숨어있음 | "뭔가 바뀜 → 전부 다시 확인" |
+
+- 라이라가 재조정을 고른 이유
+  - 조건 상당수가 엔진 바깥 상태 (PlayerState 복제됐나, Controller랑 짝 맞나, InputComponent 있나) → 통일된 이벤트 소스가 없어서 그래프 노드로 못 만듦
+  - await는 취소 문제가 큼. 기다리는 도중에 폰이 죽거나 빙의가 풀리면 걸린 대기를 다 정리해야 함
+  - GFP로 컴포넌트가 동적으로 붙음
+- 정리: 의존 관계를 명시할 수 없는 문제를, 도구가 부족한 환경에서, 최소한의 개념(멱등 검사 + 재시도)으로 튼튼하게 푼 설계. 대가는 추적이 어렵다는 것
+
+<br>
+
+- initState는 매번 확인하면서 대기하다가 자동으로 넘어가는 방식이 아님
+- 외부에서 적절한 시점에 다음 state로 넘어가도록 체인을 호출해줘야 함
+- 이걸 위해서 `ALyraCharacter::SetupPlayerInputComponent`, `ALyraGameMode::SpawnDefaultPawnAtTransform_Implementation` 등을 오버라이드 해서 `ULyraPawnExtensionComponent`에게 상태가 바뀌었음을 전달해줌.
+- `ULyraPawnExtensionComponent`는 initState에 참여하는 컴포넌트 중에 마스터 역할을 함. 이 컴포넌트한테 상태 변화를 공지하면 나머지 컴포넌트도 전부 깨어나서 체인을 돌림.
