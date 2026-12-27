@@ -447,3 +447,62 @@ UWorld::Tick                                  // 액터 틱이 끝난 뒤
 
 - 실행 순서: GFP 활성화 (`GameFeatureData`의 액션) → 익스피리언스의 액션 → 액션셋의 액션
 
+<br>
+
+### GameFeatureAction
+- "켜질 때 이걸 해라"를 담은 객체. 엔진의 GameFeatures 플러그인이 `UGameFeatureAction`으로 제공하고, 상속해서 만듦
+- 원래는 GFP의 `GameFeatureData`에 넣어두면 엔진이 실행해주는 것
+- 라이라는 이걸 모드별 설정에도 쓰고 싶어서 익스피리언스와 액션셋에도 액션 배열을 둠
+  - 엔진은 익스피리언스를 모르니까 `OnExperienceFullLoadCompleted`에서 직접 `Registering → Loading → Activating`을 연달아 호출함
+  - 엔진과 같은 액션을 두 번 부르는 게 아니라 서로 다른 목록을 부르는 것
+- 전부 `GameFeatureData`에 넣지 않는 이유: 같은 GFP를 쓰는 모드 전체에 적용돼버림 (거점전 전용 위젯을 ShooterCore에 넣으면 섬멸전에도 뜸)
+
+**전체 흐름**
+```
+StartExperienceLoad                      번들 로드
+ └ OnExperienceLoadComplete              GFP 로드/활성화 → 엔진이 GameFeatureData의 액션 실행
+    └ OnExperienceFullLoadCompleted      익스피리언스, 액션셋의 액션 실행
+       └ OnGameFeatureActivating         (WorldActionBase) 적용할 월드 찾기
+          └ AddToWorld                   (각 액션) "폰이 준비되면 알려줘" 등록
+             └ HandlePawnExtension       폰이 준비되면 실제로 적용
+```
+- 마지막 두 단계는 입력 액션(`AddInputBinding`) 기준
+- 액션이 켜지는 시점에 폰이 아직 없을 수 있어서 `GameFrameworkComponentManager`에 등록만 해둠
+
+**Context**
+- `OnGameFeatureActivating` / `OnGameFeatureDeactivating`에 딸려 오는 인자
+
+| 타입 | 내용 |
+|---|---|
+| `FGameFeatureStateChangeContext` (부모) | 어느 월드에 적용할지 (`WorldContextHandle`). 비어있으면 전부 |
+| `FGameFeatureActivatingContext` | 추가 멤버 없음. 나중에 확장하려고 나눠둔 것 |
+| `FGameFeatureDeactivatingContext` | 비동기 종료 대기 기능 |
+
+- 엔진은 월드를 지정하지 않고 넘기고, 라이라는 익스피리언스가 속한 월드를 지정해서 넘김
+
+**WorldActionBase**
+- 액션은 월드를 인자로 받지 않고, 게임 시작 전에 켜질 수도 있음. 그래서 월드에 뭔가 하려면 두 경우를 다 처리해야 함
+  1. 이미 있는 월드: 순회하면서 바로 `AddToWorld`
+  2. 나중에 시작될 게임 인스턴스: `OnStartGameInstance`에 등록해두고 그때 `AddToWorld`
+- 이 공통 코드를 부모에 두고 자식은 `AddToWorld`만 구현하게 한 것 (템플릿 메서드 패턴)
+
+**입력 관련 액션**
+
+| 액션 | 하는 일 | 추가하는 에셋 | 저장되는 곳 |
+|---|---|---|---|
+| `AddInputContextMapping` | 키 → InputAction | IMC | 서브시스템 (`LocalPlayer`) |
+| `AddInputBinding` | InputAction → 태그 | `LyraInputConfig` | 폰의 `InputComponent` |
+| `AddAbilities` | 태그 → 어빌리티 | `AbilitySet` | `ASC` |
+
+- 액션 하나가 한 단계만 담당함
+- `AddInputConfig`는 5.3부터 deprecated. `AddInputContextMapping`으로 대체
+
+<br>
+
+### 익스피리언스가 URL로 전달되는 과정
+
+URL은 `UserFacingExperienceDefinition::CreateHostingRequest()` -> `CommonSession_HostSessionRequest::ConstructTravelURL()` 를 통해 만들어짐
+
+`GetWorld()->ServerTravel(Request->ConstructTravelURL())` 식으로 호출되는데, `ServerTravel`을 하면 맵이 로드되면서 새로운 게임모드가 만들어지고 `GameMode::InitGame()` 이 호출됨. 이때 `GameMode`의 `OptionsString`이 설정됨
+
+`GameMode::HandleMatchAssignmentIfNotExpectingOne()`에서 `OptionsString`(URL 뒷부분) 을 가지고 로드할 익스피리언스를 정함.
