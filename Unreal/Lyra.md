@@ -347,3 +347,103 @@ PawnExt::Check
 - 외부에서 적절한 시점에 다음 state로 넘어가도록 체인을 호출해줘야 함
 - 이걸 위해서 `ALyraCharacter::SetupPlayerInputComponent`, `ALyraGameMode::SpawnDefaultPawnAtTransform_Implementation` 등을 오버라이드 해서 `ULyraPawnExtensionComponent`에게 상태가 바뀌었음을 전달해줌.
 - `ULyraPawnExtensionComponent`는 initState에 참여하는 컴포넌트 중에 마스터 역할을 함. 이 컴포넌트한테 상태 변화를 공지하면 나머지 컴포넌트도 전부 깨어나서 체인을 돌림.
+
+<br>
+
+### 카메라
+
+- 스프링암 없이 카메라 모드가 뷰(위치, 회전, FOV)를 직접 계산함
+- 모드가 바뀌면 스택에 쌓아두고, 섞으면서 부드럽게 전환함
+
+| 클래스 | 역할 |
+|---|---|
+| `PlayerCameraManager` | 컨트롤러마다 하나. 누구를 볼지(ViewTarget) 관리하고 최종 시점을 저장 |
+| `LyraCameraComponent` | 캐릭터마다 하나. 모드 스택을 갖고 있고, 계산된 뷰를 반영 |
+| `LyraCameraMode` | 뷰를 계산하는 방식 하나 (3인칭, 조준, 사망 등) |
+| `LyraCameraModeStack` | 전환 중인 모드들을 섞어서 뷰 하나로 만듦 |
+
+#### 모드 스택과 웨이트
+
+- 목표 모드는 항상 1개. 스택에 여러 개가 있는 건 이전 모드의 블렌드가 아직 안 끝났기 때문
+- `BlendWeight`는 화면 비율이 아니라 레이어의 불투명도.
+  - `[조준 0.6, 3인칭 1.0]` = 3인칭을 깔고 그 위에 조준을 60%로 덮음 → 화면은 조준 60%, 3인칭 40%
+  - 스택의 앞에서부터 계산을 해나가면 웨이트가 알아서 합이 1이 됨
+  - 시간이 흘러 특정 레이어의 웨이트가 1에 도달하면, 그 뒤의 레이어는 보이지 않기 때문에 지우면 됨. (자연스럽게 에이징됨)
+- 불투명도로 저장하면 각 모드가 자기 진행도만 올리면 됨. 합이 1인 방식은 하나가 바뀔 때마다 나머지도 고쳐야 함
+
+#### 콜스택
+
+```
+UWorld::Tick                                  // 액터 틱이 끝난 뒤
+└─ PlayerController::UpdateCameraManager
+   └─ PlayerCameraManager::UpdateViewTarget   // 중간 단계 생략
+      └─ AActor::CalcCamera                   // ViewTarget(보통 폰)
+         └─ LyraCameraComponent::GetCameraView
+            ├─ ① UpdateCameraModes            // 모드 결정
+            │  ├─ HeroComponent::DetermineCameraMode
+            │  └─ CameraModeStack::PushCameraMode
+            ├─ ② CameraModeStack::EvaluateStack
+            │  ├─ UpdateStack                 // 모드별 계산
+            │  │  └─ CameraMode::UpdateCameraMode
+            │  │     ├─ UpdateView
+            │  │     └─ UpdateBlending
+            │  └─ BlendStack                  // 하나로 합침
+            │     └─ CameraModeView::Blend
+            └─ ③ 결과 반영
+```
+
+**① 모드 결정**
+- `DetermineCameraMode`: 어빌리티가 지정한 모드가 우선이고, 없으면 `PawnData`의 기본 모드를 씀. 카메라 컴포넌트가 델리게이트로 호출
+- `PushCameraMode`: 항상 스택 맨 위(0번)에 넣음. 이미 스택에 있었으면 기존 기여도를 시작 웨이트로 써서 화면이 튀지 않음
+  - 예: `[조준 0.6, 3인칭 1.0]`에서 조준을 풀면 3인칭의 기여도는 (1-0.6)×1.0 = 0.4 → `[3인칭 0.4, 조준 1.0]` (스택의 맨 아래는 항상 1로 설정해줌)
+- 모드 인스턴스는 클래스당 하나만 만들어서 재사용함 (`CameraModeInstances`)
+
+**② 스택 계산**
+- `UpdateStack`: 위에서부터 업데이트하다가 웨이트가 1인 모드를 만나면 그 아래 모드들을 제거
+- `UpdateView`: 타겟 액터를 기준으로 뷰를 계산. virtual이라 모드마다 다름 (3인칭: 오프셋 커브, 앉기 보정, 벽 뚫림 방지)
+- `UpdateBlending`: 시간에 따라 `BlendAlpha`를 올리고, 블렌드 함수를 적용해서 `BlendWeight`를 계산
+- `BlendStack`: 맨 아래 모드의 뷰에서 시작해 위로 올라가며 각 모드를 웨이트만큼 섞음. 실제 선형 보간은 `Blend`에서 함
+
+**③ 결과 반영**
+- PC의 `ControlRotation`, 카메라 컴포넌트 자신의 트랜스폼/FOV, 반환용 `DesiredView`
+- `ControlRotation`에 다시 쓰는 이유: 모드가 회전을 고정하거나 Pitch를 제한하면 화면과 `ControlRotation`이 어긋나서, 이동 방향이나 다음 마우스 입력이 틀어짐
+
+<br>
+
+### GameFeatureData
+- GFP가 켜질 때 뭘 할지 적어두는 에셋. GFP마다 하나씩 있음
+- 클래스는 엔진의 `UGameFeatureData`이고 `UPrimaryDataAsset`을 상속함
+
+| 프로퍼티 | 의미 | 예시 |
+|---|---|---|
+| `Actions` | 상태가 바뀔 때 실행할 액션 목록 | ShooterCore: 컴포넌트 추가, 입력 매핑 추가 |
+| `PrimaryAssetTypesToScan` | AssetManager가 이 플러그인에서 찾을 에셋 종류 | ShooterExplorer: `LyraExperienceDefinition`, `LyraExperienceActionSet` |
+
+<br>
+
+### GFP와 익스피리언스가 나뉘어 있는 이유
+- GFP = 코드와 에셋을 담은 기능 묶음 (부품)
+- 익스피리언스 = 어떤 부품을 켜고 어떤 폰으로 플레이할지 적은 조합표 (레시피)
+- 둘은 다대다 관계. 익스피리언스 하나가 GFP를 여러 개 켤 수 있고(`GameFeaturesToEnable` 배열), GFP 하나를 여러 익스피리언스가 쓸 수도 있음
+
+| 익스피리언스 | 켜는 GFP | 폰 데이터 |
+|---|---|---|
+| `B_ShooterGame_Elimination` (섬멸전) | ShooterCore | `HeroData_ShooterGame` |
+| `B_LyraShooterGame_ControlPoints` (거점전) | ShooterCore | `HeroData_ShooterGame` |
+| `B_TestInventoryExperience` | ShooterCore | `HeroData_Explorer` |
+| `B_TopDownArenaExperience` | TopDownArena | `HeroData_Arena` |
+
+- GFP 없이 익스피리언스만 쓰는 경우도 있음 (메인 메뉴 `B_LyraFrontEnd_Experience`)
+
+**액션을 넣는 위치**
+
+셋 다 `UGameFeatureAction` 배열을 갖고 있지만 서로 상속 관계는 아님
+
+| 위치 | 적용 범위 | 액션을 실행하는 쪽 |
+|---|---|---|
+| `UGameFeatureData` | 이 GFP를 쓰는 모든 모드 | `UGameFeaturesSubsystem` (엔진) |
+| `ULyraExperienceActionSet` | 이 액션셋을 넣은 모드들 | `ULyraExperienceManagerComponent` |
+| `ULyraExperienceDefinition` | 이 모드에서만 | `ULyraExperienceManagerComponent` |
+
+- 실행 순서: GFP 활성화 (`GameFeatureData`의 액션) → 익스피리언스의 액션 → 액션셋의 액션
+
