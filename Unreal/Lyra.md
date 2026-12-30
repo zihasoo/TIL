@@ -506,3 +506,31 @@ URL은 `UserFacingExperienceDefinition::CreateHostingRequest()` -> `CommonSessio
 `GetWorld()->ServerTravel(Request->ConstructTravelURL())` 식으로 호출되는데, `ServerTravel`을 하면 맵이 로드되면서 새로운 게임모드가 만들어지고 `GameMode::InitGame()` 이 호출됨. 이때 `GameMode`의 `OptionsString`이 설정됨
 
 `GameMode::HandleMatchAssignmentIfNotExpectingOne()`에서 `OptionsString`(URL 뒷부분) 을 가지고 로드할 익스피리언스를 정함.
+
+<br>
+
+### ModularGameplayActors가 별도의 플러그인으로 있는 이유
+| 플러그인 | 제공하는 것 |
+|---|---|
+| ModularGameplay (엔진) | 컴포넌트를 붙여주는 매니저, 액터 종류별 컴포넌트 베이스 클래스 |
+| ModularGameplayActors (라이라) | 그 컴포넌트를 받을 액터 베이스 클래스 |
+
+- 액터가 직접 매니저에 등록해야 컴포넌트를 받을 수 있는데, 엔진 기본 액터는 등록을 안 함. 등록 코드를 넣은 베이스 액터를 라이라가 만든 것
+- 보일러플레이트를 처리하는 얇은 레이어라 플러그인으로 만든 것 같음
+
+**Modular 액터가 하는 일**
+- 공통 (GameMode 제외): 매니저에 등록/해제, `GameActorReady` 이벤트 전송
+- PC, PS, GS는 추가로 자기가 받은 훅 일부를 같은 계열 컴포넌트에 전달. 매니저와는 무관하고, 자기 컴포넌트를 순회하면서 직접 부름
+
+| 액터 | 전달하는 훅 |
+|---|---|
+| `AModularPlayerController` | `ReceivedPlayer`, `PlayerTick` |
+| `AModularPlayerState` | `Reset`, `CopyProperties` |
+| `AModularGameState` | `HandleMatchHasStarted` (`ALyraGameState`의 부모인 `AModularGameStateBase`는 전달 안 함) |
+
+**컴포넌트 베이스 클래스** (`UControllerComponent`, `UPlayerStateComponent` 등)
+- 주인 액터의 종류를 가정하고 만든 `UActorComponent`. 덕분에 공통으로 제공할 수 있는 게 생김
+  - 편의 함수: `GetPawn<T>()`, `IsLocalController()` 등
+  - 훅을 받을 빈 가상 함수: `ReceivedPlayer()` 등
+- 가정일 뿐 강제는 아님. 어디에 붙을지는 `AddComponentRequest`에 넘기는 액터 클래스가 정함
+
